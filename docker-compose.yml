@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:8.0
+    container_name: garment_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-garment123}
+      MYSQL_DATABASE: garment_keeper
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "3306:3306"
+    networks:
+      - garment_network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: garment_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - garment_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 后端Flask应用
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: garment_backend
+    restart: unless-stopped
+    environment:
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-in-production}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-your-jwt-secret-key-change-in-production}
+      - DATABASE_URL=mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-garment123}@mysql:3306/garment_keeper
+      - UPLOAD_FOLDER=/app/uploads
+      - MAX_CONTENT_LENGTH=5242880
+      - JWT_ACCESS_TOKEN_EXPIRES=604800
+      - AI_ENABLED=${AI_ENABLED:-true}
+      - AI_API_URL=${AI_API_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}
+      - AI_API_KEY=${AI_API_KEY:-}
+      - AI_MODEL=${AI_MODEL:-qwen-vl-plus}
+      - WEATHER_API_KEY=${WEATHER_API_KEY:-}
+      - WEATHER_API_URL=${WEATHER_API_URL:-https://devapi.qweather.com/v7/weather/now}
+      - WEATHER_GEO_URL=${WEATHER_GEO_URL:-https://geoapi.qweather.com/v2/city/lookup}
+      - REDIS_URL=redis://redis:6379/0
+      - CHROMA_PERSIST_DIR=/app/chroma_db
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-v3}
+    volumes:
+      - uploads_data:/app/uploads
+      - chroma_data:/app/chroma_db
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - garment_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/auth/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # 前端Nginx应用
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: garment_frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - backend
+    networks:
+      - garment_network
+    volumes:
+      - ./ssl:/etc/nginx/ssl:ro
+
+networks:
+  garment_network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  uploads_data:
+  redis_data:
+  chroma_data:
